@@ -1,16 +1,20 @@
 (function () {
   "use strict";
 
-  const STORAGE_KEY = "colony_lost_found_v1";
+  const STORAGE_KEY = "colony_lost_found_v2";
+  const THEME_KEY = "colony_lf_theme_v1";
+  const LANG_KEY = "colony_lf_lang_v1";
 
-  // Stop words ignored by Smart Match keyword scoring
+  const ROAD_TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+  const SAT_TILE_URL = "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{x}/{y}";
+
   const STOP_WORDS = new Set([
     "the", "and", "for", "with", "near", "from", "left", "lost", "found",
     "item", "this", "that", "has", "have", "was", "were", "are", "into",
-    "inside", "outside", "small", "big", "one", "two", "block", "room"
+    "inside", "outside", "small", "big", "one", "two", "block", "room",
+    "very", "some", "around", "about", "there", "here"
   ]);
 
-  // Category SVG placeholder icons (never breaks offline)
   const CATEGORY_ICONS = {
     Electronics: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"></rect><line x1="8" y1="6" x2="16" y2="6"></line><line x1="8" y1="10" x2="10" y2="10"></line><line x1="14" y1="10" x2="16" y2="10"></line><line x1="8" y1="14" x2="10" y2="14"></line><line x1="14" y1="14" x2="16" y2="14"></line><line x1="8" y1="18" x2="16" y2="18"></line></svg>`,
     "Bottles/Tiffins": `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 2h6v3l2 3v12a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2V8l2-3V2z"></path><path d="M9 5h6"></path><path d="M7 13h10"></path></svg>`,
@@ -22,14 +26,27 @@
 
   // App state
   let items = [];
-  let activeBoard = "active"; // 'active' | 'resolved'
+  let currentLang = "en";
+  let currentTheme = "light";
+  let activeBoard = "active"; // 'active' | 'map' | 'resolved'
   let statusFilter = "all"; // 'all' | 'lost' | 'found'
   let categoryFilter = "all";
   let searchQuery = "";
   let uploadedPhotoDataUrl = "";
   let highlightedMatchIds = new Set();
 
-  // DOM Elements
+  // GPS Picker State
+  let pickedCoords = null; // { lat, lng } | null
+  const mapControllers = {
+    picker: { map: null, roadLayer: null, satLayer: null, marker: null, layer: "road" },
+    explorer: { map: null, roadLayer: null, satLayer: null, markersGroup: null, layer: "road" },
+    viewer: { map: null, roadLayer: null, satLayer: null, marker: null, layer: "road", coords: null }
+  };
+
+  // DOM References
+  const htmlRoot = document.documentElement;
+  const listingsSection = document.getElementById("listingsSection");
+  const mapExplorerSection = document.getElementById("mapExplorerSection");
   const listingsGrid = document.getElementById("listingsGrid");
   const emptyState = document.getElementById("emptyState");
   const emptyStateTitle = document.getElementById("emptyStateTitle");
@@ -41,13 +58,18 @@
   const activeCount = document.getElementById("activeCount");
   const resolvedCount = document.getElementById("resolvedCount");
 
-  const boardTabs = document.querySelectorAll(".board-tab");
+  const navPills = document.querySelectorAll(".nav-pill[data-board]");
   const statusFilterGroup = document.getElementById("statusFilterGroup");
   const statusChips = document.querySelectorAll(".filter-chip");
   const categorySelect = document.getElementById("categoryFilter");
   const searchInput = document.getElementById("searchInput");
 
-  // Smart match banner
+  const languageSelect = document.getElementById("languageSelect");
+  const themeToggleBtn = document.getElementById("themeToggleBtn");
+  const helpBtn = document.getElementById("helpBtn");
+  const helpModal = document.getElementById("helpModal");
+
+  // Smart match / similarity banner
   const smartMatchBanner = document.getElementById("smartMatchBanner");
   const smartMatchHeading = document.getElementById("smartMatchHeading");
   const smartMatchSubtext = document.getElementById("smartMatchSubtext");
@@ -73,6 +95,18 @@
   const liveMatchBox = document.getElementById("liveMatchBox");
   const liveMatchLabel = document.getElementById("liveMatchLabel");
   const liveMatchList = document.getElementById("liveMatchList");
+
+  // GPS Picker DOM
+  const gpsSearchInput = document.getElementById("gpsSearchInput");
+  const gpsSearchBtn = document.getElementById("gpsSearchBtn");
+  const useMyGpsBtn = document.getElementById("useMyGpsBtn");
+  const pickedCoordsDisplay = document.getElementById("pickedCoordsDisplay");
+  const clearCoordsBtn = document.getElementById("clearCoordsBtn");
+
+  // Map Viewer Modal
+  const mapViewerModal = document.getElementById("mapViewerModal");
+  const viewerItemName = document.getElementById("viewerItemName");
+  const viewerItemCoords = document.getElementById("viewerItemCoords");
 
   // Connect Modal
   const connectModal = document.getElementById("connectModal");
@@ -102,7 +136,16 @@
   const resetDemoBtn = document.getElementById("resetDemoBtn");
   const toastContainer = document.getElementById("toastContainer");
 
-  // Lightweight deterministic hash so PIN works offline & on file:// without crypto.subtle
+  const i18n = window.LF_I18N;
+
+  function t(key) {
+    return i18n ? i18n.t(currentLang, key) : key;
+  }
+
+  function tCat(cat) {
+    return i18n ? i18n.tCategory(currentLang, cat) : cat;
+  }
+
   function hashPin(pin) {
     let hash = 2166136261;
     const salted = "lf-colony-" + String(pin);
@@ -123,10 +166,10 @@
   }
 
   function formatDateTime(isoString) {
-    if (!isoString) return "Unknown time";
+    if (!isoString) return "";
     const date = new Date(isoString);
     if (Number.isNaN(date.getTime())) return isoString;
-    return date.toLocaleString(undefined, {
+    return date.toLocaleString(currentLang === "en" ? undefined : currentLang, {
       month: "short",
       day: "numeric",
       hour: "numeric",
@@ -149,6 +192,79 @@
     );
   }
 
+  function showToast(message, variant = "default") {
+    const toast = document.createElement("div");
+    toast.className = "toast" + (variant !== "default" ? ` toast-${variant}` : "");
+    toast.textContent = message;
+    toastContainer.appendChild(toast);
+    setTimeout(() => toast.remove(), 3600);
+  }
+
+  // Theme management
+  function applyTheme(theme) {
+    currentTheme = theme === "dark" ? "dark" : "light";
+    htmlRoot.setAttribute("data-theme", currentTheme);
+    const moon = themeToggleBtn.querySelector(".icon-moon");
+    const sun = themeToggleBtn.querySelector(".icon-sun");
+    if (moon && sun) {
+      moon.classList.toggle("hidden", currentTheme === "dark");
+      sun.classList.toggle("hidden", currentTheme === "light");
+    }
+    try {
+      localStorage.setItem(THEME_KEY, currentTheme);
+    } catch (e) {}
+  }
+
+  function initTheme() {
+    let saved = null;
+    try {
+      saved = localStorage.getItem(THEME_KEY);
+    } catch (e) {}
+    if (!saved && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+      saved = "dark";
+    }
+    applyTheme(saved || "light");
+  }
+
+  // Language management
+  function initLanguages() {
+    if (!i18n) return;
+    languageSelect.innerHTML = i18n.languages
+      .map((l) => `<option value="${l.code}">${escapeHtml(l.label)}</option>`)
+      .join("");
+
+    let savedLang = "en";
+    try {
+      savedLang = localStorage.getItem(LANG_KEY) || "en";
+    } catch (e) {}
+    currentLang = savedLang;
+    languageSelect.value = currentLang;
+    applyTranslations();
+  }
+
+  function applyTranslations() {
+    document.querySelectorAll("[data-i18n]").forEach((el) => {
+      const key = el.getAttribute("data-i18n");
+      el.textContent = t(key);
+    });
+    document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
+      const key = el.getAttribute("data-i18n-placeholder");
+      el.setAttribute("placeholder", t(key));
+    });
+
+    // Translate category dropdown options cleanly while keeping internal category values
+    [categorySelect, itemCategoryInput].forEach((sel) => {
+      Array.from(sel.options).forEach((opt) => {
+        if (opt.value === "all") opt.textContent = t("allCategories");
+        else opt.textContent = tCat(opt.value);
+      });
+    });
+
+    renderListings();
+    if (activeBoard === "map") refreshExplorerMarkers();
+  }
+
+  // Sample realistic multi-school & colony items with GPS coordinates
   function getSampleItems() {
     const now = Date.now();
     const hoursAgo = (h) => new Date(now - h * 3600 * 1000).toISOString();
@@ -160,7 +276,8 @@
         type: "found",
         name: "Blue Milton Insulated Water Bottle",
         category: "Bottles/Tiffins",
-        location: "School Basketball Court Bench",
+        location: "Greenfield High — Basketball Court Bench",
+        coords: { lat: 28.6145, lng: 77.2092 },
         dateTime: hoursAgo(2),
         description: "Navy blue steel water bottle with a small planet sticker near the screw cap.",
         photo: "",
@@ -184,7 +301,8 @@
         type: "lost",
         name: "Casio fx-991EX Scientific Calculator",
         category: "Electronics",
-        location: "Science Block Room 204",
+        location: "Oakridge Academy — Science Block 204",
+        coords: { lat: 28.6182, lng: 77.2141 },
         dateTime: hoursAgo(5),
         description: "Black scientific calculator left on the second row desk after Math period. Initials R.K. on back.",
         photo: "",
@@ -200,7 +318,8 @@
         type: "found",
         name: "Bunch of 3 Brass Keys with Red Tag",
         category: "Keys",
-        location: "Colony Park Main Gate",
+        location: "Rosewood Colony — Main Park Gate",
+        coords: { lat: 28.6119, lng: 77.2048 },
         dateTime: hoursAgo(9),
         description: "Two house keys and one mailbox key on a silver ring with a faded red plastic tag.",
         photo: "",
@@ -216,7 +335,8 @@
         type: "lost",
         name: "Student ID Card (Grade 9B)",
         category: "ID/Cards",
-        location: "School Cafeteria Counter",
+        location: "Greenfield High — Cafeteria Counter",
+        coords: { lat: 28.6152, lng: 77.2104 },
         dateTime: hoursAgo(14),
         description: "Laminated student ID card inside a clear plastic pouch with a navy blue lanyard.",
         photo: "",
@@ -232,7 +352,8 @@
         type: "found",
         name: "Blue Spiral Physics Notebook & Geometry Box",
         category: "Books/Stationery",
-        location: "Block C Lift Lobby",
+        location: "Block C Lift Lobby — Rosewood Colony",
+        coords: { lat: 28.6126, lng: 77.2063 },
         dateTime: hoursAgo(20),
         description: "Classmate blue spiral register and a metal Camlin geometry box left on the lobby bench.",
         photo: "",
@@ -255,12 +376,7 @@
         return;
       }
       const parsed = JSON.parse(raw);
-      if (Array.isArray(parsed)) {
-        items = parsed;
-      } else {
-        items = getSampleItems();
-        saveItems();
-      }
+      items = Array.isArray(parsed) ? parsed : getSampleItems();
     } catch (err) {
       items = getSampleItems();
     }
@@ -274,66 +390,120 @@
     }
   }
 
-  function showToast(message, variant = "default") {
-    const toast = document.createElement("div");
-    toast.className = "toast" + (variant !== "default" ? ` toast-${variant}` : "");
-    toast.textContent = message;
-    toastContainer.appendChild(toast);
-
-    setTimeout(() => {
-      toast.remove();
-    }, 3600);
+  // Lightweight stemmer + tokenizer for Smart Similarity Search
+  function stemWord(w) {
+    if (w.length > 4 && w.endsWith("ies")) return w.slice(0, -3) + "y";
+    if (w.length > 4 && w.endsWith("es")) return w.slice(0, -2);
+    if (w.length > 3 && w.endsWith("s")) return w.slice(0, -1);
+    if (w.length > 5 && w.endsWith("ing")) return w.slice(0, -3);
+    if (w.length > 4 && w.endsWith("ed")) return w.slice(0, -2);
+    return w;
   }
 
-  // Tokenize text for Smart Match
   function tokenize(text) {
     return String(text || "")
       .toLowerCase()
       .replace(/[^a-z0-9\s]/g, " ")
       .split(/\s+/)
-      .filter((w) => w.length >= 3 && !STOP_WORDS.has(w));
+      .filter((w) => w.length >= 2 && !STOP_WORDS.has(w))
+      .map(stemWord);
   }
 
-  // Find opposite-status active items matching keywords or category
-  function findSmartMatches(candidate) {
+  // Compute description + name + category similarity score (0..100%)
+  function computeSimilarity(source, target) {
+    const srcDescTokens = tokenize(source.description);
+    const srcNameTokens = tokenize(source.name);
+    const srcLocTokens = tokenize(source.location);
+    const srcAll = new Set([...srcDescTokens, ...srcNameTokens, ...srcLocTokens]);
+
+    const tgtDescTokens = tokenize(target.description);
+    const tgtNameTokens = tokenize(target.name);
+    const tgtLocTokens = tokenize(target.location);
+    const tgtAll = new Set([...tgtDescTokens, ...tgtNameTokens, ...tgtLocTokens]);
+
+    if (srcAll.size === 0 || tgtAll.size === 0) return { percent: 0, matchedWords: [] };
+
+    const matchedWords = [];
+    let weightedOverlap = 0;
+
+    srcAll.forEach((tok) => {
+      if (tgtAll.has(tok)) {
+        matchedWords.push(tok);
+        const inBothDesc = srcDescTokens.includes(tok) && tgtDescTokens.includes(tok);
+        const inBothName = srcNameTokens.includes(tok) && tgtNameTokens.includes(tok);
+        weightedOverlap += inBothName ? 2.2 : inBothDesc ? 1.8 : 1.1;
+      } else {
+        // Fuzzy prefix match (e.g., "calc" matching "calculator")
+        for (const tTok of tgtAll) {
+          if (tok.length >= 3 && tTok.length >= 3 && (tTok.startsWith(tok) || tok.startsWith(tTok))) {
+            matchedWords.push(tTok);
+            weightedOverlap += 1.0;
+            break;
+          }
+        }
+      }
+    });
+
+    const unionSize = new Set([...srcAll, ...tgtAll]).size;
+    const sameCategory = source.category && target.category && source.category === target.category;
+    const jaccard = weightedOverlap / Math.max(unionSize, 1);
+    let percent = Math.round(Math.min(99, jaccard * 85 + (sameCategory ? 18 : 0)));
+
+    if (matchedWords.length === 0 && !sameCategory) percent = 0;
+    return { percent, matchedWords: Array.from(new Set(matchedWords)), sameCategory };
+  }
+
+  // Find opposite-status matches when posting (or any similar items when searching/exploring)
+  function findSimilarItems(candidate, options = { oppositeOnly: true, minPercent: 22 }) {
     const targetType = candidate.type === "lost" ? "found" : "lost";
-    const candidateTokens = new Set([
-      ...tokenize(candidate.name),
-      ...tokenize(candidate.description),
-      ...tokenize(candidate.location)
-    ]);
+    const results = [];
 
-    const scored = [];
     for (const existing of items) {
-      if (existing.status !== "active" || existing.type !== targetType) continue;
+      if (existing.status !== "active") continue;
       if (candidate.id && existing.id === candidate.id) continue;
+      if (options.oppositeOnly && candidate.type && existing.type !== targetType) continue;
 
-      const existingTokens = new Set([
-        ...tokenize(existing.name),
-        ...tokenize(existing.description),
-        ...tokenize(existing.location)
-      ]);
-
-      const overlap = [];
-      candidateTokens.forEach((tok) => {
-        if (existingTokens.has(tok)) overlap.push(tok);
-      });
-
-      const sameCategory = existing.category === candidate.category;
-      const score = overlap.length * 2 + (sameCategory ? 1 : 0);
-
-      // Show match if at least one meaningful keyword matches OR (same category and item has a name)
-      if (overlap.length > 0 || (sameCategory && candidate.name.trim().length >= 3)) {
-        scored.push({
+      const sim = computeSimilarity(candidate, existing);
+      if (sim.percent >= options.minPercent && (sim.matchedWords.length > 0 || (sim.sameCategory && candidate.name && candidate.name.length >= 3))) {
+        results.push({
           item: existing,
-          score,
-          matchedKeywords: overlap,
-          sameCategory
+          percent: sim.percent,
+          matchedKeywords: sim.matchedWords,
+          sameCategory: sim.sameCategory
         });
       }
     }
 
-    scored.sort((a, b) => b.score - a.score);
+    results.sort((a, b) => b.percent - a.percent);
+    return results.slice(0, 4);
+  }
+
+  // Smart Search recommendations from search bar text
+  function getSearchRecommendations(query) {
+    const q = query.trim();
+    if (q.length < 3) return [];
+
+    const pseudoItem = {
+      name: q,
+      description: q,
+      location: q,
+      category: categoryFilter !== "all" ? categoryFilter : ""
+    };
+
+    const scored = [];
+    for (const existing of items) {
+      if (existing.status !== "active") continue;
+      const sim = computeSimilarity(pseudoItem, existing);
+      if (sim.matchedWords.length > 0 || sim.percent >= 20) {
+        scored.push({
+          item: existing,
+          percent: sim.percent,
+          matchedKeywords: sim.matchedWords
+        });
+      }
+    }
+
+    scored.sort((a, b) => b.percent - a.percent);
     return scored.slice(0, 4);
   }
 
@@ -341,11 +511,8 @@
     const activeItems = items.filter((it) => it.status === "active");
     const resolvedItems = items.filter((it) => it.status === "returned");
 
-    const lostActive = activeItems.filter((it) => it.type === "lost").length;
-    const foundActive = activeItems.filter((it) => it.type === "found").length;
-
-    statLost.textContent = lostActive;
-    statFound.textContent = foundActive;
+    statLost.textContent = activeItems.filter((it) => it.type === "lost").length;
+    statFound.textContent = activeItems.filter((it) => it.type === "found").length;
     statResolved.textContent = resolvedItems.length;
     activeCount.textContent = activeItems.length;
     resolvedCount.textContent = resolvedItems.length;
@@ -353,12 +520,16 @@
 
   function getFilteredItems() {
     const query = searchQuery.trim().toLowerCase();
+    const qTokens = tokenize(query);
 
     return items.filter((it) => {
-      if (activeBoard === "active" && it.status !== "active") return false;
-      if (activeBoard === "resolved" && it.status !== "returned") return false;
+      if (activeBoard === "resolved") {
+        if (it.status !== "returned") return false;
+      } else {
+        if (it.status !== "active") return false;
+      }
 
-      if (activeBoard === "active" && statusFilter !== "all" && it.type !== statusFilter) {
+      if (activeBoard !== "resolved" && statusFilter !== "all" && it.type !== statusFilter) {
         return false;
       }
 
@@ -368,7 +539,11 @@
 
       if (query) {
         const haystack = `${it.name} ${it.description} ${it.location} ${it.category}`.toLowerCase();
-        if (!haystack.includes(query)) return false;
+        const directMatch = haystack.includes(query);
+        const tokenMatch =
+          qTokens.length > 0 &&
+          qTokens.some((tok) => tokenize(haystack).some((hTok) => hTok.includes(tok) || tok.includes(hTok)));
+        if (!directMatch && !tokenMatch) return false;
       }
 
       return true;
@@ -377,20 +552,28 @@
 
   function renderListings() {
     updateStats();
-    const filtered = getFilteredItems();
 
-    // Hide status chips when viewing Resolved tab since all shown items are returned
+    const isMapView = activeBoard === "map";
+    mapExplorerSection.classList.toggle("hidden", !isMapView);
+    listingsSection.classList.toggle("hidden", isMapView);
     statusFilterGroup.classList.toggle("hidden", activeBoard === "resolved");
+
+    if (isMapView) {
+      initOrUpdateExplorerMap();
+      return;
+    }
+
+    const filtered = getFilteredItems();
 
     if (filtered.length === 0) {
       listingsGrid.innerHTML = "";
       emptyState.classList.remove("hidden");
       if (activeBoard === "resolved") {
-        emptyStateTitle.textContent = "No resolved items yet";
-        emptyStateDesc.textContent = "When items are marked as returned, they will appear here.";
+        emptyStateTitle.textContent = t("emptyResolvedTitle");
+        emptyStateDesc.textContent = t("emptyResolvedDesc");
       } else {
-        emptyStateTitle.textContent = "No matching items found";
-        emptyStateDesc.textContent = "Try adjusting your filters or search keywords, or post a new item.";
+        emptyStateTitle.textContent = t("emptyTitle");
+        emptyStateDesc.textContent = t("emptyDesc");
       }
       return;
     }
@@ -398,7 +581,7 @@
     emptyState.classList.add("hidden");
 
     listingsGrid.innerHTML = filtered
-      .map((item) => {
+      .map((item, idx) => {
         const isResolved = item.status === "returned";
         const badgeClass = isResolved
           ? "badge-returned"
@@ -406,27 +589,35 @@
           ? "badge-lost"
           : "badge-found";
         const badgeLabel = isResolved
-          ? `Returned (${item.type === "lost" ? "Was Lost" : "Was Found"})`
+          ? `${t("cardReturned")} (${item.type === "lost" ? t("wasLost") : t("wasFound")})`
           : item.type === "lost"
-          ? "Lost"
-          : "Found";
+          ? t("cardLost")
+          : t("cardFound");
 
         const iconSvg = CATEGORY_ICONS[item.category] || CATEGORY_ICONS.Other;
         const mediaHtml = item.photo
           ? `<img src="${escapeHtml(item.photo)}" alt="${escapeHtml(item.name)}" />`
-          : `<div class="card-placeholder">${iconSvg}<span>${escapeHtml(item.category)}</span></div>`;
+          : `<div class="card-placeholder">${iconSvg}<span>${escapeHtml(tCat(item.category))}</span></div>`;
 
-        const connectLabel = item.type === "lost" ? "I Found This" : "This is Mine";
+        const connectLabel = item.type === "lost" ? t("btnIFoundThis") : t("btnThisIsMine");
         const msgCount = Array.isArray(item.messages) ? item.messages.length : 0;
         const highlightClass = highlightedMatchIds.has(item.id) ? " is-highlighted" : "";
+        const hasGps = item.coords && typeof item.coords.lat === "number" && typeof item.coords.lng === "number";
+
+        const gpsChipHtml = hasGps
+          ? `<button type="button" class="gps-chip-btn" data-action="view-map" data-id="${escapeHtml(item.id)}" title="${escapeHtml(item.coords.lat.toFixed(4) + ", " + item.coords.lng.toFixed(4))}">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg>
+              ${escapeHtml(t("viewOnMap"))}
+            </button>`
+          : "";
 
         const actionsHtml = isResolved
           ? `
             <div class="resolved-note">
-              Returned on ${escapeHtml(formatDateTime(item.returnedAt))}
+              ${escapeHtml(t("returnedOn"))} ${escapeHtml(formatDateTime(item.returnedAt))}
             </div>
             <button type="button" class="btn btn-ghost btn-sm" data-action="messages" data-id="${escapeHtml(item.id)}">
-              View Messages (${msgCount})
+              ${escapeHtml(t("btnMessages"))} (${msgCount})
             </button>
           `
           : `
@@ -435,27 +626,29 @@
               class="btn ${item.type === "lost" ? "btn-success-soft" : "btn-primary"}"
               data-action="connect"
               data-id="${escapeHtml(item.id)}"
-              title="This is Mine / I Found This"
             >
-              ${connectLabel}
+              ${escapeHtml(connectLabel)}
             </button>
             <div class="card-actions-secondary">
               <button type="button" class="btn btn-secondary btn-sm" data-action="return" data-id="${escapeHtml(item.id)}">
-                Mark as Returned
+                ${escapeHtml(t("btnMarkReturned"))}
               </button>
               <button type="button" class="btn btn-ghost btn-sm" data-action="messages" data-id="${escapeHtml(item.id)}">
-                Messages (${msgCount})
+                ${escapeHtml(t("btnMessages"))} (${msgCount})
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" data-action="similar" data-id="${escapeHtml(item.id)}">
+                ${escapeHtml(t("findSimilar"))}
               </button>
             </div>
           `;
 
         return `
-          <article class="item-card${highlightClass}" data-item-id="${escapeHtml(item.id)}">
+          <article class="item-card${highlightClass}" style="animation-delay:${Math.min(idx * 45, 270)}ms" data-item-id="${escapeHtml(item.id)}">
             <div class="card-media">
               ${mediaHtml}
               <div class="card-badges">
-                <span class="status-badge ${badgeClass}">${badgeLabel}</span>
-                <span class="category-badge">${escapeHtml(item.category)}</span>
+                <span class="status-badge ${badgeClass}">${escapeHtml(badgeLabel)}</span>
+                <span class="category-badge">${escapeHtml(tCat(item.category))}</span>
               </div>
             </div>
 
@@ -478,12 +671,15 @@
                   </svg>
                   <span>${escapeHtml(formatDateTime(item.dateTime))}</span>
                 </div>
-                <div class="privacy-tag" title="Poster contact info is hidden for privacy">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
-                    <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
-                  </svg>
-                  Contact Protected
+                <div class="card-chip-row">
+                  <div class="privacy-tag">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+                      <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+                    </svg>
+                    ${escapeHtml(t("contactProtected"))}
+                  </div>
+                  ${gpsChipHtml}
                 </div>
               </div>
             </div>
@@ -497,7 +693,7 @@
       .join("");
   }
 
-  function showSmartMatchBanner(postedItem, matches) {
+  function showRecommendationsBanner(heading, subtext, matches) {
     if (!matches.length) {
       smartMatchBanner.classList.add("hidden");
       highlightedMatchIds.clear();
@@ -505,27 +701,26 @@
     }
 
     highlightedMatchIds = new Set(matches.map((m) => m.item.id));
-    const oppositeLabel = postedItem.type === "lost" ? "Found" : "Lost";
-
-    smartMatchHeading.textContent = `${matches.length} Potential ${oppositeLabel} Match${matches.length > 1 ? "es" : ""} Found!`;
-    smartMatchSubtext.textContent = `Based on "${postedItem.name}" (${postedItem.category}), these existing ${oppositeLabel.toLowerCase()} listings might be a match:`;
+    smartMatchHeading.textContent = heading;
+    smartMatchSubtext.textContent = subtext;
 
     smartMatchList.innerHTML = matches
-      .map(({ item, matchedKeywords }) => {
-        const reason = matchedKeywords.length
-          ? `Matched keywords: ${matchedKeywords.join(", ")}`
-          : `Same category: ${item.category}`;
+      .map(({ item, percent, matchedKeywords }) => {
+        const badgeText = item.type === "lost" ? t("cardLost") : t("cardFound");
+        const connectText = item.type === "lost" ? t("btnIFoundThis") : t("btnThisIsMine");
+        const keywordsNote = matchedKeywords.length ? matchedKeywords.slice(0, 4).join(", ") : tCat(item.category);
 
         return `
           <div class="match-mini-card">
             <div class="match-mini-top">
-              <span class="status-badge ${item.type === "lost" ? "badge-lost" : "badge-found"}">${item.type.toUpperCase()}</span>
-              <span class="match-mini-meta">${escapeHtml(formatDateTime(item.dateTime))}</span>
+              <span class="status-badge ${item.type === "lost" ? "badge-lost" : "badge-found"}">${escapeHtml(badgeText)}</span>
+              <span class="match-score-pill">${percent}% match</span>
             </div>
             <strong>${escapeHtml(item.name)}</strong>
-            <span class="match-mini-meta">${escapeHtml(item.location)} &bull; ${escapeHtml(reason)}</span>
+            <span class="match-mini-meta">${escapeHtml(item.location)}</span>
+            <span class="match-mini-meta"><em>${escapeHtml(keywordsNote)}</em></span>
             <button type="button" class="btn btn-sm btn-primary" data-match-connect="${escapeHtml(item.id)}">
-              ${item.type === "lost" ? "I Found This" : "This is Mine"}
+              ${escapeHtml(connectText)}
             </button>
           </div>
         `;
@@ -543,26 +738,247 @@
     const location = itemLocationInput.value.trim();
     const category = itemCategoryInput.value;
 
-    if (name.length < 3 && description.length < 4) {
+    if (name.length < 3 && description.length < 5) {
       liveMatchBox.classList.add("hidden");
       return;
     }
 
-    const matches = findSmartMatches({ type, name, description, location, category });
+    const matches = findSimilarItems(
+      { type, name, description, location, category },
+      { oppositeOnly: true, minPercent: 22 }
+    );
     if (!matches.length) {
       liveMatchBox.classList.add("hidden");
       return;
     }
 
-    const oppositeLabel = type === "lost" ? "Found" : "Lost";
-    liveMatchLabel.textContent = `Similar ${oppositeLabel} items already on the board:`;
+    const oppositeLabel = type === "lost" ? t("cardFound") : t("cardLost");
+    liveMatchLabel.textContent = `${t("smartRecHeading")} (${oppositeLabel}):`;
     liveMatchList.innerHTML = matches
-      .map(({ item }) => `<li><strong>${escapeHtml(item.name)}</strong> — ${escapeHtml(item.location)} (${escapeHtml(item.category)})</li>`)
+      .map(
+        ({ item, percent }) =>
+          `<li><strong>${escapeHtml(item.name)}</strong> (${percent}%) — ${escapeHtml(item.location)}</li>`
+      )
       .join("");
     liveMatchBox.classList.remove("hidden");
   }
 
-  // Modal helpers
+  // ==================== MAP ENGINE (Road + Satellite View + Offline Fallback) ====================
+  function createTileLayers(map) {
+    const road = window.L.tileLayer(ROAD_TILE_URL, {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap"
+    });
+    const sat = window.L.tileLayer(SAT_TILE_URL, {
+      maxZoom: 19,
+      attribution: "&copy; Esri World Imagery"
+    });
+    road.addTo(map);
+    return { road, sat };
+  }
+
+  function switchMapLayer(targetName, layerMode) {
+    const ctrl = mapControllers[targetName];
+    if (!ctrl) return;
+    ctrl.layer = layerMode;
+
+    document.querySelectorAll(`.layer-btn[data-map-target="${targetName}"]`).forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.layer === layerMode);
+    });
+
+    if (!window.L || !ctrl.map) {
+      const containerId =
+        targetName === "picker"
+          ? "pickerMapCanvas"
+          : targetName === "explorer"
+          ? "explorerMapCanvas"
+          : "viewerMapCanvas";
+      const fallback = document.querySelector(`#${containerId} .fallback-map-box`);
+      if (fallback) {
+        fallback.classList.toggle("road", layerMode === "road");
+        fallback.classList.toggle("satellite", layerMode === "satellite");
+      }
+      return;
+    }
+
+    if (layerMode === "satellite") {
+      if (ctrl.map.hasLayer(ctrl.roadLayer)) ctrl.map.removeLayer(ctrl.roadLayer);
+      if (!ctrl.map.hasLayer(ctrl.satLayer)) ctrl.satLayer.addTo(ctrl.map);
+    } else {
+      if (ctrl.map.hasLayer(ctrl.satLayer)) ctrl.map.removeLayer(ctrl.satLayer);
+      if (!ctrl.map.hasLayer(ctrl.roadLayer)) ctrl.roadLayer.addTo(ctrl.map);
+    }
+  }
+
+  function setPickedCoordinates(lat, lng, panMap = true) {
+    pickedCoords = { lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) };
+    pickedCoordsDisplay.textContent = `${pickedCoords.lat.toFixed(5)}, ${pickedCoords.lng.toFixed(5)}`;
+    clearCoordsBtn.classList.remove("hidden");
+
+    const ctrl = mapControllers.picker;
+    if (window.L && ctrl.map) {
+      if (!ctrl.marker) {
+        ctrl.marker = window.L.marker([pickedCoords.lat, pickedCoords.lng], { draggable: true }).addTo(ctrl.map);
+        ctrl.marker.on("dragend", () => {
+          const pos = ctrl.marker.getLatLng();
+          setPickedCoordinates(pos.lat, pos.lng, false);
+        });
+      } else {
+        ctrl.marker.setLatLng([pickedCoords.lat, pickedCoords.lng]);
+      }
+      if (panMap) ctrl.map.setView([pickedCoords.lat, pickedCoords.lng], Math.max(ctrl.map.getZoom(), 16));
+    }
+  }
+
+  function clearPickedCoordinates() {
+    pickedCoords = null;
+    pickedCoordsDisplay.textContent = "No pin set";
+    clearCoordsBtn.classList.add("hidden");
+    const ctrl = mapControllers.picker;
+    if (window.L && ctrl.map && ctrl.marker) {
+      ctrl.map.removeLayer(ctrl.marker);
+      ctrl.marker = null;
+    }
+  }
+
+  function renderOfflineFallbackMap(containerId, targetName, onClickCoords) {
+    const el = document.getElementById(containerId);
+    if (!el) return;
+    const mode = mapControllers[targetName].layer || "road";
+    el.innerHTML = `
+      <div class="fallback-map-box ${mode}">
+        <div class="fallback-map-label">Offline Map Mode (${mode.toUpperCase()}) — Click to set GPS coordinates</div>
+      </div>
+    `;
+    if (onClickCoords) {
+      el.querySelector(".fallback-map-box").addEventListener("click", (e) => {
+        const rect = e.currentTarget.getBoundingClientRect();
+        const lat = 28.615 + ((0.5 - (e.clientY - rect.top) / rect.height) * 0.02);
+        const lng = 77.209 + (((e.clientX - rect.left) / rect.width - 0.5) * 0.02);
+        onClickCoords(lat, lng);
+      });
+    }
+  }
+
+  function initPickerMap() {
+    const ctrl = mapControllers.picker;
+    if (!window.L) {
+      renderOfflineFallbackMap("pickerMapCanvas", "picker", (lat, lng) => setPickedCoordinates(lat, lng));
+      return;
+    }
+
+    if (!ctrl.map) {
+      ctrl.map = window.L.map("pickerMapCanvas").setView([28.6145, 77.2092], 15);
+      const layers = createTileLayers(ctrl.map);
+      ctrl.roadLayer = layers.road;
+      ctrl.satLayer = layers.sat;
+
+      ctrl.map.on("click", (e) => {
+        setPickedCoordinates(e.latlng.lat, e.latlng.lng, false);
+      });
+    }
+
+    setTimeout(() => ctrl.map.invalidateSize(), 180);
+  }
+
+  function initOrUpdateExplorerMap() {
+    const ctrl = mapControllers.explorer;
+    if (!window.L) {
+      renderOfflineFallbackMap("explorerMapCanvas", "explorer");
+      return;
+    }
+
+    if (!ctrl.map) {
+      ctrl.map = window.L.map("explorerMapCanvas").setView([28.6145, 77.2092], 15);
+      const layers = createTileLayers(ctrl.map);
+      ctrl.roadLayer = layers.road;
+      ctrl.satLayer = layers.sat;
+      ctrl.markersGroup = window.L.layerGroup().addTo(ctrl.map);
+    }
+
+    refreshExplorerMarkers();
+    setTimeout(() => ctrl.map.invalidateSize(), 180);
+  }
+
+  function refreshExplorerMarkers() {
+    const ctrl = mapControllers.explorer;
+    if (!window.L || !ctrl.map || !ctrl.markersGroup) return;
+
+    ctrl.markersGroup.clearLayers();
+    const visible = getFilteredItems().filter((it) => it.coords && typeof it.coords.lat === "number");
+    const bounds = [];
+
+    visible.forEach((item) => {
+      const color = item.type === "lost" ? "#ef4444" : "#10b981";
+      const marker = window.L.circleMarker([item.coords.lat, item.coords.lng], {
+        radius: 10,
+        fillColor: color,
+        color: "#ffffff",
+        weight: 2.5,
+        opacity: 1,
+        fillOpacity: 0.92
+      });
+
+      const statusLabel = item.type === "lost" ? t("cardLost") : t("cardFound");
+      const actionLabel = item.type === "lost" ? t("btnIFoundThis") : t("btnThisIsMine");
+
+      marker.bindPopup(`
+        <div class="map-popup">
+          <span class="status-badge ${item.type === "lost" ? "badge-lost" : "badge-found"}">${escapeHtml(statusLabel)}</span>
+          <strong>${escapeHtml(item.name)}</strong>
+          <p>${escapeHtml(item.location)}<br/>${escapeHtml(item.description)}</p>
+          <button type="button" class="btn btn-primary btn-sm" onclick="window.__lfOpenConnect('${escapeHtml(item.id)}')">
+            ${escapeHtml(actionLabel)}
+          </button>
+        </div>
+      `);
+
+      marker.addTo(ctrl.markersGroup);
+      bounds.push([item.coords.lat, item.coords.lng]);
+    });
+
+    if (bounds.length > 0) {
+      ctrl.map.fitBounds(bounds, { padding: [36, 36], maxZoom: 16 });
+    }
+  }
+
+  function openMapViewerModal(itemId) {
+    const item = items.find((it) => it.id === itemId);
+    if (!item || !item.coords) return;
+
+    viewerItemName.textContent = `${item.name} — ${item.location}`;
+    viewerItemCoords.textContent = `GPS: ${item.coords.lat.toFixed(5)}, ${item.coords.lng.toFixed(5)}`;
+    openModal(mapViewerModal);
+
+    const ctrl = mapControllers.viewer;
+    if (!window.L) {
+      renderOfflineFallbackMap("viewerMapCanvas", "viewer");
+      return;
+    }
+
+    if (!ctrl.map) {
+      ctrl.map = window.L.map("viewerMapCanvas").setView([item.coords.lat, item.coords.lng], 17);
+      const layers = createTileLayers(ctrl.map);
+      ctrl.roadLayer = layers.road;
+      ctrl.satLayer = layers.sat;
+    }
+
+    if (ctrl.marker) ctrl.map.removeLayer(ctrl.marker);
+    ctrl.marker = window.L.marker([item.coords.lat, item.coords.lng]).addTo(ctrl.map);
+    ctrl.marker.bindPopup(`<strong>${escapeHtml(item.name)}</strong><br/>${escapeHtml(item.location)}`).openPopup();
+
+    setTimeout(() => {
+      ctrl.map.invalidateSize();
+      ctrl.map.setView([item.coords.lat, item.coords.lng], 17);
+    }, 180);
+  }
+
+  // Expose popup handler cleanly for Leaflet popup HTML
+  window.__lfOpenConnect = function (itemId) {
+    openConnectModal(itemId);
+  };
+
+  // ==================== MODALS & ACTIONS ====================
   function openModal(modal) {
     modal.classList.remove("hidden");
     document.body.style.overflow = "hidden";
@@ -583,7 +999,9 @@
     postFormError.classList.add("hidden");
     liveMatchBox.classList.add("hidden");
     itemDateTimeInput.value = toLocalInputValue(new Date());
+    clearPickedCoordinates();
     openModal(postModal);
+    initPickerMap();
     itemNameInput.focus();
   }
 
@@ -595,8 +1013,8 @@
     connectFormError.classList.add("hidden");
     connectItemId.value = item.id;
     connectItemSummary.innerHTML = `
-      <strong>${escapeHtml(item.name)}</strong> (${escapeHtml(item.category)})<br />
-      <span>${item.type === "lost" ? "Lost" : "Found"} near ${escapeHtml(item.location)} &bull; ${escapeHtml(formatDateTime(item.dateTime))}</span>
+      <strong>${escapeHtml(item.name)}</strong> (${escapeHtml(tCat(item.category))})<br />
+      <span>${escapeHtml(item.location)} &bull; ${escapeHtml(formatDateTime(item.dateTime))}</span>
     `;
     openModal(connectModal);
     senderNameInput.focus();
@@ -615,23 +1033,21 @@
     verifyPinInput.parentElement.classList.remove("hidden");
 
     if (actionType === "return") {
-      pinModalTitle.textContent = "Mark Item as Returned";
-      pinModalDesc.textContent = `Enter the 4-digit PIN set when posting "${item.name}" to move it to the Resolved tab.`;
-      pinSubmitBtn.textContent = "Confirm Returned";
+      pinModalTitle.textContent = t("pinTitleReturn");
+      pinModalDesc.textContent = `"${item.name}"`;
+      pinSubmitBtn.textContent = t("confirmReturnBtn");
     } else {
-      pinModalTitle.textContent = "View Private Messages";
-      pinModalDesc.textContent = `Enter the 4-digit poster PIN for "${item.name}" to read incoming safe-connect messages.`;
-      pinSubmitBtn.textContent = "Unlock Messages";
+      pinModalTitle.textContent = t("pinTitleMessages");
+      pinModalDesc.textContent = `"${item.name}"`;
+      pinSubmitBtn.textContent = t("unlockMsgBtn");
     }
 
     openModal(pinModal);
     verifyPinInput.focus();
   }
 
-  // Compress uploaded photo so localStorage stays lightweight
   function handlePhotoUpload(file) {
-    if (!file) return;
-    if (!file.type.startsWith("image/")) {
+    if (!file || !file.type.startsWith("image/")) {
       showToast("Please select a valid image file.", "warning");
       itemPhotoInput.value = "";
       return;
@@ -655,8 +1071,7 @@
         const canvas = document.createElement("canvas");
         canvas.width = width;
         canvas.height = height;
-        const ctx = canvas.getContext("2d");
-        ctx.drawImage(img, 0, 0, width, height);
+        canvas.getContext("2d").drawImage(img, 0, 0, width, height);
         uploadedPhotoDataUrl = canvas.toDataURL("image/jpeg", 0.78);
         photoPreviewImg.src = uploadedPhotoDataUrl;
         photoPreviewWrap.classList.remove("hidden");
@@ -666,7 +1081,20 @@
     reader.readAsDataURL(file);
   }
 
-  // Event Listeners
+  // ==================== EVENT LISTENERS ====================
+  themeToggleBtn.addEventListener("click", () => {
+    applyTheme(currentTheme === "dark" ? "light" : "dark");
+  });
+
+  languageSelect.addEventListener("change", () => {
+    currentLang = languageSelect.value;
+    try {
+      localStorage.setItem(LANG_KEY, currentLang);
+    } catch (e) {}
+    applyTranslations();
+  });
+
+  helpBtn.addEventListener("click", () => openModal(helpModal));
   openPostModalBtn.addEventListener("click", openPostModal);
 
   document.querySelectorAll("[data-close-modal]").forEach((btn) => {
@@ -676,7 +1104,7 @@
     });
   });
 
-  [postModal, connectModal, pinModal].forEach((backdrop) => {
+  [postModal, connectModal, pinModal, mapViewerModal, helpModal].forEach((backdrop) => {
     backdrop.addEventListener("click", (e) => {
       if (e.target === backdrop) closeModal(backdrop);
     });
@@ -684,19 +1112,20 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
-      [postModal, connectModal, pinModal].forEach((modal) => {
+      [postModal, connectModal, pinModal, mapViewerModal, helpModal].forEach((modal) => {
         if (!modal.classList.contains("hidden")) closeModal(modal);
       });
     }
   });
 
-  boardTabs.forEach((tab) => {
-    tab.addEventListener("click", () => {
-      activeBoard = tab.dataset.board;
-      boardTabs.forEach((t) => {
-        const isCurrent = t === tab;
-        t.classList.toggle("active", isCurrent);
-        t.setAttribute("aria-selected", String(isCurrent));
+  // Navigation Tabs
+  navPills.forEach((pill) => {
+    pill.addEventListener("click", () => {
+      activeBoard = pill.dataset.board;
+      navPills.forEach((p) => {
+        const isCurrent = p === pill;
+        p.classList.toggle("active", isCurrent);
+        p.setAttribute("aria-selected", String(isCurrent));
       });
       renderListings();
     });
@@ -715,10 +1144,90 @@
     renderListings();
   });
 
+  // Smart Search + Live Description Similarity Recommendations
   searchInput.addEventListener("input", () => {
     searchQuery = searchInput.value;
+    if (searchQuery.trim().length >= 3) {
+      const recs = getSearchRecommendations(searchQuery);
+      if (recs.length > 0) {
+        showRecommendationsBanner(
+          t("smartRecHeading"),
+          `${t("smartRecSub")} "${searchQuery.trim()}"`,
+          recs
+        );
+      } else {
+        smartMatchBanner.classList.add("hidden");
+        highlightedMatchIds.clear();
+      }
+    } else {
+      smartMatchBanner.classList.add("hidden");
+      highlightedMatchIds.clear();
+    }
     renderListings();
   });
+
+  // Road / Satellite toggle buttons
+  document.querySelectorAll(".layer-btn[data-map-target]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      switchMapLayer(btn.dataset.mapTarget, btn.dataset.layer);
+    });
+  });
+
+  // Geolocation "Use My GPS"
+  useMyGpsBtn.addEventListener("click", () => {
+    if (!navigator.geolocation) {
+      showToast("Geolocation is not supported by this browser.", "warning");
+      return;
+    }
+    useMyGpsBtn.disabled = true;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        useMyGpsBtn.disabled = false;
+        setPickedCoordinates(pos.coords.latitude, pos.coords.longitude, true);
+        showToast("Centered map on your current GPS location!", "success");
+      },
+      () => {
+        useMyGpsBtn.disabled = false;
+        showToast("Could not get GPS permission. Click on the map to pin manually.", "warning");
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  });
+
+  // Search school / address on map via Nominatim
+  async function searchPlaceOnMap() {
+    const query = gpsSearchInput.value.trim();
+    if (!query) return;
+    gpsSearchBtn.disabled = true;
+    try {
+      const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`;
+      const res = await fetch(url);
+      const data = await res.json();
+      if (Array.isArray(data) && data.length > 0) {
+        const lat = parseFloat(data[0].lat);
+        const lng = parseFloat(data[0].lon);
+        setPickedCoordinates(lat, lng, true);
+        if (!itemLocationInput.value.trim()) {
+          itemLocationInput.value = data[0].display_name.split(",").slice(0, 2).join(", ");
+        }
+      } else {
+        showToast("Place not found. Try a broader school/city name or click the map directly.", "warning");
+      }
+    } catch (err) {
+      showToast("Place search unavailable offline. Click directly on the map to pin.", "warning");
+    } finally {
+      gpsSearchBtn.disabled = false;
+    }
+  }
+
+  gpsSearchBtn.addEventListener("click", searchPlaceOnMap);
+  gpsSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      searchPlaceOnMap();
+    }
+  });
+  clearCoordsBtn.addEventListener("click", clearPickedCoordinates);
 
   itemPhotoInput.addEventListener("change", (e) => {
     const file = e.target.files && e.target.files[0];
@@ -732,7 +1241,6 @@
     photoPreviewWrap.classList.add("hidden");
   });
 
-  // Live smart match updates while filling post form
   [itemNameInput, itemDescriptionInput, itemLocationInput, itemCategoryInput].forEach((el) => {
     el.addEventListener("input", updateLiveMatchPreview);
     el.addEventListener("change", updateLiveMatchPreview);
@@ -762,7 +1270,7 @@
     }
 
     if (!/^\d{4}$/.test(pin)) {
-      postFormError.textContent = "Please enter a valid 4-digit numeric PIN (e.g., 4821).";
+      postFormError.textContent = "Please enter a valid 4-digit numeric PIN.";
       postFormError.classList.remove("hidden");
       itemPinInput.focus();
       return;
@@ -774,6 +1282,7 @@
       name,
       category,
       location,
+      coords: pickedCoords ? { ...pickedCoords } : null,
       dateTime,
       description,
       photo: uploadedPhotoDataUrl,
@@ -785,31 +1294,30 @@
       messages: []
     };
 
-    const matches = findSmartMatches(newItem);
+    const matches = findSimilarItems(newItem, { oppositeOnly: true, minPercent: 22 });
 
     items.unshift(newItem);
     saveItems();
 
-    // Switch back to Active Board so user immediately sees their post & matches
     activeBoard = "active";
     statusFilter = "all";
     categoryFilter = "all";
     searchQuery = "";
     categorySelect.value = "all";
     searchInput.value = "";
-    boardTabs.forEach((t) => {
-      const isActive = t.dataset.board === "active";
-      t.classList.toggle("active", isActive);
-      t.setAttribute("aria-selected", String(isActive));
+    navPills.forEach((p) => {
+      const isAct = p.dataset.board === "active";
+      p.classList.toggle("active", isAct);
+      p.setAttribute("aria-selected", String(isAct));
     });
     statusChips.forEach((c) => c.classList.toggle("active", c.dataset.status === "all"));
 
     closeModal(postModal);
-    showSmartMatchBanner(newItem, matches);
+    showRecommendationsBanner(t("smartMatchPostHeading"), t("smartMatchPostSub"), matches);
     renderListings();
 
     if (matches.length > 0) {
-      showToast(`Posted! Found ${matches.length} potential match(es) highlighted above.`, "success");
+      showToast(`Posted! Found ${matches.length} similar match(es) highlighted above.`, "success");
     } else {
       showToast("Item posted to the board! Your contact info remains private.", "success");
     }
@@ -825,9 +1333,25 @@
     if (action === "connect") openConnectModal(id);
     else if (action === "return") openPinModal(id, "return");
     else if (action === "messages") openPinModal(id, "messages");
+    else if (action === "view-map") openMapViewerModal(id);
+    else if (action === "similar") {
+      const target = items.find((it) => it.id === id);
+      if (!target) return;
+      const sims = findSimilarItems(target, { oppositeOnly: false, minPercent: 18 });
+      if (sims.length > 0) {
+        showRecommendationsBanner(
+          t("smartRecHeading"),
+          `${t("smartRecSub")} "${target.name}"`,
+          sims
+        );
+        renderListings();
+        smartMatchBanner.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      } else {
+        showToast("No closely similar active listings found yet.", "default");
+      }
+    }
   });
 
-  // Smart Match quick connect button
   smartMatchList.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-match-connect]");
     if (!btn) return;
@@ -840,7 +1364,7 @@
     renderListings();
   });
 
-  // Submit Safe Connect message
+  // Safe Connect submission
   connectForm.addEventListener("submit", (e) => {
     e.preventDefault();
     connectFormError.classList.add("hidden");
@@ -871,10 +1395,10 @@
     saveItems();
     closeModal(connectModal);
     renderListings();
-    showToast("Notification sent safely! Only the poster can unlock and read it with their PIN.", "success");
+    showToast("Message sent safely! Only the poster can unlock and read it with their PIN.", "success");
   });
 
-  // Submit PIN verification
+  // PIN Verification submission
   pinForm.addEventListener("submit", (e) => {
     e.preventDefault();
     pinFormError.classList.add("hidden");
@@ -908,16 +1432,15 @@
       renderListings();
       showToast(`"${item.name}" marked as returned and moved to Resolved.`, "success");
     } else {
-      // Reveal poster's private contactSecret & incoming messages
       pinSubmitRow.classList.add("hidden");
       verifyPinInput.parentElement.classList.add("hidden");
-      pinModalDesc.textContent = `Unlocked private inbox for "${item.name}".`;
+      pinModalDesc.textContent = `"${item.name}"`;
 
-      posterSecretReveal.innerHTML = `<strong>Your Private Contact Secret:</strong> ${escapeHtml(item.contactSecret)}`;
+      posterSecretReveal.innerHTML = `<strong>${escapeHtml(t("yourSecretLabel"))}</strong> ${escapeHtml(item.contactSecret)}`;
 
       const msgs = Array.isArray(item.messages) ? item.messages : [];
       if (msgs.length === 0) {
-        messagesList.innerHTML = `<p class="pin-desc">No messages received yet for this listing.</p>`;
+        messagesList.innerHTML = `<p class="pin-desc">${escapeHtml(t("noMessagesYet"))}</p>`;
       } else {
         messagesList.innerHTML = msgs
           .map(
@@ -927,7 +1450,7 @@
                 <strong>${escapeHtml(m.senderName)}</strong>
                 <span>${escapeHtml(formatDateTime(m.sentAt))}</span>
               </div>
-              <div class="message-card-contact">Contact: ${escapeHtml(m.senderContact)}</div>
+              <div class="message-card-contact">${escapeHtml(m.senderContact)}</div>
               <div>${escapeHtml(m.message)}</div>
             </div>
           `
@@ -938,17 +1461,17 @@
     }
   });
 
-  // Reset demo data
   resetDemoBtn.addEventListener("click", () => {
     items = getSampleItems();
     highlightedMatchIds.clear();
     smartMatchBanner.classList.add("hidden");
     saveItems();
     renderListings();
-    showToast("Sample school & colony items restored (Sample PIN: 1234).", "default");
+    showToast("Sample items restored (Sample PIN: 1234).", "default");
   });
 
-  // Initialize
+  // Boot
   loadItems();
-  renderListings();
+  initTheme();
+  initLanguages();
 })();
