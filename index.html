@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Campus &amp; Colony — Virtual Lost &amp; Found Board</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="11" cy="11" r="8"></circle>
+            <path d="m21 21-4.3-4.3"></path>
+            <path d="M11 8v6"></path>
+            <path d="M8 11h6"></path>
+          </svg>
+        </div>
+        <div>
+          <h1>Virtual Lost &amp; Found Board</h1>
+          <p class="subtitle">School &amp; Residential Colony Community Desk</p>
+        </div>
+      </div>
+
+      <div class="header-actions">
+        <div class="stats-pills" aria-label="Board Summary">
+          <span class="stat-pill stat-lost"><strong id="statLost">0</strong> Lost</span>
+          <span class="stat-pill stat-found"><strong id="statFound">0</strong> Found</span>
+          <span class="stat-pill stat-resolved"><strong id="statResolved">0</strong> Returned</span>
+        </div>
+        <button type="button" id="openPostModalBtn" class="btn btn-primary">
+          <svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 5v14M5 12h14"></path>
+          </svg>
+          Post an Item
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Top Tabs & Filter Bar -->
+    <section class="controls-card" aria-label="Filter and search listings">
+      <div class="tabs-row">
+        <div class="board-tabs" role="tablist" aria-label="Board Views">
+          <button type="button" role="tab" aria-selected="true" class="board-tab active" data-board="active">
+            Active Board <span class="tab-count" id="activeCount">0</span>
+          </button>
+          <button type="button" role="tab" aria-selected="false" class="board-tab" data-board="resolved">
+            Resolved <span class="tab-count" id="resolvedCount">0</span>
+          </button>
+        </div>
+
+        <button type="button" id="resetDemoBtn" class="btn btn-ghost btn-sm" title="Restore sample school/colony items">
+          Reset Demo Data
+        </button>
+      </div>
+
+      <div class="filters-row">
+        <div class="status-filter" id="statusFilterGroup" role="group" aria-label="Filter by item status">
+          <button type="button" class="filter-chip active" data-status="all">All</button>
+          <button type="button" class="filter-chip" data-status="lost">Lost Only</button>
+          <button type="button" class="filter-chip" data-status="found">Found Only</button>
+        </div>
+
+        <div class="search-category-group">
+          <div class="search-box">
+            <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <path d="m21 21-4.3-4.3"></path>
+            </svg>
+            <input
+              type="search"
+              id="searchInput"
+              placeholder="Search items, locations, keywords (e.g. calculator, blue)..."
+              aria-label="Search items by keyword"
+            />
+          </div>
+
+          <select id="categoryFilter" class="select-input" aria-label="Filter by category">
+            <option value="all">All Categories</option>
+            <option value="Electronics">Electronics</option>
+            <option value="Bottles/Tiffins">Bottles/Tiffins</option>
+            <option value="ID/Cards">ID/Cards</option>
+            <option value="Keys">Keys</option>
+            <option value="Books/Stationery">Books/Stationery</option>
+            <option value="Other">Other</option>
+          </select>
+        </div>
+      </div>
+    </section>
+
+    <!-- Smart Match Highlight Banner (Shown when a Lost post matches Found posts or vice versa) -->
+    <section id="smartMatchBanner" class="smart-match-banner hidden" aria-live="polite">
+      <div class="smart-match-header">
+        <div class="smart-match-title-wrap">
+          <span class="sparkle-badge">Smart Match</span>
+          <h2 id="smartMatchHeading">Potential matches found on the board!</h2>
+        </div>
+        <button type="button" id="dismissSmartMatchBtn" class="btn-icon-only" aria-label="Dismiss smart match suggestions">
+          &times;
+        </button>
+      </div>
+      <p id="smartMatchSubtext" class="smart-match-subtext"></p>
+      <div id="smartMatchList" class="smart-match-list"></div>
+    </section>
+
+    <!-- Listings Grid -->
+    <section aria-label="Item Listings">
+      <div id="listingsGrid" class="listings-grid"></div>
+      <div id="emptyState" class="empty-state hidden">
+        <div class="empty-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"></path>
+            <polyline points="3.27 6.96 12 12.01 20.73 6.96"></polyline>
+            <line x1="12" y1="22.08" x2="12" y2="12"></line>
+          </svg>
+        </div>
+        <h3 id="emptyStateTitle">No matching items</h3>
+        <p id="emptyStateDesc">Try clearing your filters or post a new item to the board.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p><strong>Privacy-First Board:</strong> Phone numbers &amp; emails are never shown publicly. Use <em>This is Mine / I Found This</em> to message safely.</p>
+      <p class="demo-hint">Testing sample items? Sample posts use 4-digit PIN: <code>1234</code></p>
+    </div>
+  </footer>
+
+  <!-- Modal 1: Post an Item -->
+  <div id="postModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="postModalTitle">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-header">
+        <h2 id="postModalTitle">Post a Lost or Found Item</h2>
+        <button type="button" class="modal-close" data-close-modal="postModal" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="postItemForm" class="modal-body" novalidate>
+        <div class="form-group">
+          <label class="form-label">Item Status <span class="required">*</span></label>
+          <div class="status-toggle" role="radiogroup" aria-label="Lost or Found">
+            <label class="toggle-option">
+              <input type="radio" name="itemType" value="lost" checked />
+              <span class="toggle-btn toggle-lost">I Lost Something</span>
+            </label>
+            <label class="toggle-option">
+              <input type="radio" name="itemType" value="found" />
+              <span class="toggle-btn toggle-found">I Found Something</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="itemName" class="form-label">Item Name <span class="required">*</span></label>
+            <input type="text" id="itemName" name="itemName" class="form-input" placeholder="e.g., Blue Water Bottle, ID Card, Keys" required maxlength="80" />
+          </div>
+
+          <div class="form-group">
+            <label for="itemCategory" class="form-label">Category <span class="required">*</span></label>
+            <select id="itemCategory" name="itemCategory" class="form-input" required>
+              <option value="Electronics">Electronics</option>
+              <option value="Bottles/Tiffins">Bottles/Tiffins</option>
+              <option value="ID/Cards">ID/Cards</option>
+              <option value="Keys">Keys</option>
+              <option value="Books/Stationery">Books/Stationery</option>
+              <option value="Other">Other</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label for="itemLocation" class="form-label">Location <span class="required">*</span></label>
+            <input type="text" id="itemLocation" name="itemLocation" class="form-input" placeholder="e.g., Basketball Court, Block C Gate" required maxlength="100" />
+          </div>
+
+          <div class="form-group">
+            <label for="itemDateTime" class="form-label">Date &amp; Time <span class="required">*</span></label>
+            <input type="datetime-local" id="itemDateTime" name="itemDateTime" class="form-input" required />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="itemDescription" class="form-label">Short Description <span class="required">*</span></label>
+          <textarea id="itemDescription" name="itemDescription" class="form-input" rows="3" placeholder="Color, brand, stickers, or identifying marks (avoid sharing private IDs)..." required maxlength="350"></textarea>
+        </div>
+
+        <!-- Live Smart Match preview inside form -->
+        <div id="liveMatchBox" class="live-match-box hidden" aria-live="polite">
+          <div class="live-match-title">
+            <span class="sparkle-badge">Smart Match</span>
+            <span id="liveMatchLabel">Similar items already posted:</span>
+          </div>
+          <ul id="liveMatchList" class="live-match-list"></ul>
+        </div>
+
+        <div class="form-group">
+          <label for="itemPhoto" class="form-label">Photo (Optional)</label>
+          <div class="photo-upload-area">
+            <input type="file" id="itemPhoto" accept="image/*" class="file-input" />
+            <div id="photoPreviewWrap" class="photo-preview-wrap hidden">
+              <img id="photoPreviewImg" alt="Uploaded item preview" />
+              <button type="button" id="removePhotoBtn" class="btn btn-sm btn-ghost">Remove Photo</button>
+            </div>
+            <p class="form-hint">If skipped, a category icon will be displayed.</p>
+          </div>
+        </div>
+
+        <div class="privacy-box">
+          <div class="privacy-box-header">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <strong>Private Poster Credentials (Never Shown Publicly)</strong>
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label for="contactSecret" class="form-label">Contact Secret <span class="required">*</span></label>
+              <input type="text" id="contactSecret" name="contactSecret" class="form-input" placeholder="Private phone, email, or passkey" required maxlength="120" />
+              <span class="form-hint">Saved privately in the background; hidden from public cards.</span>
+            </div>
+
+            <div class="form-group">
+              <label for="itemPin" class="form-label">4-Digit PIN <span class="required">*</span></label>
+              <input type="password" id="itemPin" name="itemPin" class="form-input" placeholder="e.g., 4821" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required />
+              <span class="form-hint">Needed to mark as returned or unlock messages.</span>
+            </div>
+          </div>
+        </div>
+
+        <p id="postFormError" class="form-error hidden" role="alert"></p>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="postModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Publish to Board</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 2: Privacy-Safe Connection ("This is Mine / I Found This") -->
+  <div id="connectModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="connectModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="connectModalTitle">This is Mine / I Found This</h2>
+        <button type="button" class="modal-close" data-close-modal="connectModal" aria-label="Close modal">&times;</button>
+      </div>
+      <form id="connectForm" class="modal-body" novalidate>
+        <div id="connectItemSummary" class="connect-summary"></div>
+
+        <div class="privacy-notice">
+          For privacy, the poster's contact info is hidden. Send a safe message below so they can reach back to you.
+        </div>
+
+        <input type="hidden" id="connectItemId" />
+
+        <div class="form-group">
+          <label for="senderName" class="form-label">Your Name <span class="required">*</span></label>
+          <input type="text" id="senderName" class="form-input" placeholder="e.g., Aarav Sharma (Class 9B / Flat B-204)" required maxlength="80" />
+        </div>
+
+        <div class="form-group">
+          <label for="senderContact" class="form-label">Your Contact Info <span class="required">*</span></label>
+          <input type="text" id="senderContact" class="form-input" placeholder="Phone number, email, or flat/class info" required maxlength="100" />
+        </div>
+
+        <div class="form-group">
+          <label for="senderMessage" class="form-label">Message <span class="required">*</span></label>
+          <textarea id="senderMessage" class="form-input" rows="3" placeholder="Share a detail to verify ownership or let them know where to collect it..." required maxlength="300"></textarea>
+        </div>
+
+        <p id="connectFormError" class="form-error hidden" role="alert"></p>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="connectModal">Cancel</button>
+          <button type="submit" class="btn btn-primary">Send Safe Notification</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal 3: PIN Action Modal (Mark as Returned OR View Messages) -->
+  <div id="pinModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="pinModalTitle">
+    <div class="modal-dialog">
+      <div class="modal-header">
+        <h2 id="pinModalTitle">Enter 4-Digit PIN</h2>
+        <button type="button" class="modal-close" data-close-modal="pinModal" aria-label="Close modal">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p id="pinModalDesc" class="pin-desc"></p>
+
+        <form id="pinForm" novalidate>
+          <input type="hidden" id="pinItemId" />
+          <input type="hidden" id="pinActionType" />
+
+          <div class="form-group">
+            <label for="verifyPinInput" class="form-label">4-Digit Poster PIN <span class="required">*</span></label>
+            <input type="password" id="verifyPinInput" class="form-input pin-input" placeholder="••••" inputmode="numeric" maxlength="4" required autocomplete="off" />
+          </div>
+
+          <p id="pinFormError" class="form-error hidden" role="alert"></p>
+
+          <div id="pinSubmitRow" class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal="pinModal">Cancel</button>
+            <button type="submit" id="pinSubmitBtn" class="btn btn-primary">Verify PIN</button>
+          </div>
+        </form>
+
+        <!-- Unlocked Messages Inbox (revealed only after valid PIN) -->
+        <div id="unlockedMessagesSection" class="unlocked-messages hidden">
+          <div id="posterSecretReveal" class="secret-reveal-box"></div>
+          <h3 class="messages-heading">Incoming Safe-Connect Messages</h3>
+          <div id="messagesList" class="messages-list"></div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-primary" data-close-modal="pinModal">Done</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Container -->
+  <div id="toastContainer" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
