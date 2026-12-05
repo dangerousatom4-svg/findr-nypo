@@ -89,6 +89,8 @@
   const photoPreviewWrap = document.getElementById("photoPreviewWrap");
   const photoPreviewImg = document.getElementById("photoPreviewImg");
   const removePhotoBtn = document.getElementById("removePhotoBtn");
+  const selectedFileName = document.getElementById("selectedFileName");
+  let selectedPhotoName = "";
   const contactSecretInput = document.getElementById("contactSecret");
   const itemPinInput = document.getElementById("itemPin");
   const postFormError = document.getElementById("postFormError");
@@ -237,7 +239,7 @@
     try {
       savedLang = localStorage.getItem(LANG_KEY) || "en";
     } catch (e) {}
-    currentLang = savedLang;
+    currentLang = i18n.languages.some((l) => l.code === savedLang) ? savedLang : "en";
     languageSelect.value = currentLang;
     applyTranslations();
   }
@@ -259,6 +261,9 @@
         else opt.textContent = tCat(opt.value);
       });
     });
+
+    if (selectedPhotoName) selectedFileName.textContent = selectedPhotoName;
+    if (!pickedCoords) pickedCoordsDisplay.textContent = t("noPinSet");
 
     renderListings();
     if (activeBoard === "map") refreshExplorerMarkers();
@@ -832,7 +837,7 @@
 
   function clearPickedCoordinates() {
     pickedCoords = null;
-    pickedCoordsDisplay.textContent = "No pin set";
+    pickedCoordsDisplay.textContent = t("noPinSet");
     clearCoordsBtn.classList.add("hidden");
     const ctrl = mapControllers.picker;
     if (window.L && ctrl.map && ctrl.marker) {
@@ -994,6 +999,8 @@
   function openPostModal() {
     postItemForm.reset();
     uploadedPhotoDataUrl = "";
+    selectedPhotoName = "";
+    selectedFileName.textContent = t("noFileChosen");
     photoPreviewWrap.classList.add("hidden");
     photoPreviewImg.src = "";
     postFormError.classList.add("hidden");
@@ -1052,6 +1059,8 @@
       itemPhotoInput.value = "";
       return;
     }
+    selectedPhotoName = file.name;
+    selectedFileName.textContent = file.name;
 
     const reader = new FileReader();
     reader.onload = function (e) {
@@ -1236,6 +1245,8 @@
 
   removePhotoBtn.addEventListener("click", () => {
     uploadedPhotoDataUrl = "";
+    selectedPhotoName = "";
+    selectedFileName.textContent = t("noFileChosen");
     itemPhotoInput.value = "";
     photoPreviewImg.src = "";
     photoPreviewWrap.classList.add("hidden");
